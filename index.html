@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>防災大作戰：龍珠傳說</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 React 和 ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- 引入 Babel 用於解析 JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- 自定義動畫樣式 -->
+    <style>
+        @keyframes shake { 0% { transform: translate(1px, 1px) rotate(0deg); } 10% { transform: translate(-1px, -2px) rotate(-1deg); } 20% { transform: translate(-3px, 0px) rotate(1deg); } 30% { transform: translate(3px, 2px) rotate(0deg); } 40% { transform: translate(1px, -1px) rotate(1deg); } 50% { transform: translate(-1px, 2px) rotate(-1deg); } 60% { transform: translate(-3px, 1px) rotate(0deg); } 70% { transform: translate(3px, 1px) rotate(-1deg); } 80% { transform: translate(-1px, -1px) rotate(1deg); } 90% { transform: translate(1px, 2px) rotate(0deg); } 100% { transform: translate(1px, -2px) rotate(-1deg); } }
+        @keyframes rain-soft { 0% { background-position: 0 0; } 100% { background-position: 10px 40px; } }
+        @keyframes smoke { 0% { opacity: 0; transform: translateY(0) scale(1); } 50% { opacity: 0.5; } 100% { opacity: 0; transform: translateY(-100px) scale(1.5); } }
+        @keyframes pop-in { 0% { transform: scale(0.8); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+        
+        .earthquake-shake { animation: shake 0.5s infinite; }
+        .rain-storm::before { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background-image: linear-gradient(to bottom, rgba(255,255,255,0) 0%, rgba(255,255,255,0.3) 50%, rgba(255,255,255,0) 100%); background-size: 2px 30px; animation: rain-soft 0.2s linear infinite; opacity: 0.4; pointer-events: none; }
+        .fire-smoke::before { content: ""; position: absolute; bottom: -50px; left: 0; width: 100%; height: 100%; background: radial-gradient(circle, rgba(50,50,50,0.5) 0%, transparent 70%); background-size: 50% 50%; animation: smoke 4s ease-out infinite; pointer-events: none; }
+        
+        /* 基礎設定 */
+        body { 
+            touch-action: pan-y; /* 預設允許垂直滑動 (為了首頁) */
+            overflow: hidden; /* 防止整個頁面彈動，但內部 div 會處理捲動 */
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+            background-color: #0f172a;
+        }
+        
+        /* 遊戲進行中禁止所有滑動 */
+        .game-mode {
+            touch-action: none;
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-white h-screen w-screen">
+    <div id="root" class="h-full w-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- 音效管理器 (Web Audio API) ---
+        const soundManager = {
+            ctx: null,
+            ambienceNode: null,
+
+            init: function() {
+                if (!this.ctx) {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                if (this.ctx.state === 'suspended') {
+                    this.ctx.resume();
+                }
+            },
+
+            playTone: function(freq, type, duration, vol = 0.1) {
+                if (!this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(this.ctx.currentTime + duration);
+            },
+
+            createNoiseBuffer: function() {
+                if (!this.ctx) return null;
+                const bufferSize = this.ctx.sampleRate * 2;
+                const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let i = 0; i < bufferSize; i++) {
+                    data[i] = Math.random() * 2 - 1;
+                }
+                return buffer;
+            },
+
+            startAmbience: function(type) {
+                this.stopAmbience();
+                this.init();
+                if (type === 'none') return;
+
+                const noiseBuffer = this.createNoiseBuffer();
+                const noise = this.ctx.createBufferSource();
+                noise.buffer = noiseBuffer;
+                noise.loop = true;
+                
+                const gain = this.ctx.createGain();
+                const filter = this.ctx.createBiquadFilter();
+
+                if (type === 'earthquake') {
+                    filter.type = 'lowpass';
+                    filter.frequency.value = 150; 
+                    gain.gain.value = 0.5;
+                } else if (type === 'flood') {
+                    filter.type = 'lowpass';
+                    filter.frequency.value = 800;
+                    gain.gain.value = 0.2;
+                } else if (type === 'fire') {
+                    filter.type = 'bandpass';
+                    filter.frequency.value = 600;
+                    gain.gain.value = 0.15;
+                }
+
+                noise.connect(filter);
+                filter.connect(gain);
+                gain.connect(this.ctx.destination);
+                noise.start();
+                
+                this.ambienceNode = { source: noise, gain: gain };
+            },
+
+            stopAmbience: function() {
+                if (this.ambienceNode) {
+                    try {
+                        this.ambienceNode.source.stop();
+                        this.ambienceNode.source.disconnect();
+                    } catch (e) {}
+                    this.ambienceNode = null;
+                }
+            },
+
+            playHit: function() { this.playTone(150, 'sawtooth', 0.3, 0.2); }, 
+            playCatch: function() { this.playTone(800, 'sine', 0.1, 0.1); this.playTone(1200, 'sine', 0.1, 0.1); },
+            playCorrect: function() { this.playTone(600, 'square', 0.1, 0.1); setTimeout(()=>this.playTone(1200, 'square', 0.2, 0.1), 100); },
+            playWrong: function() { this.playTone(300, 'sawtooth', 0.3, 0.2); setTimeout(()=>this.playTone(200, 'sawtooth', 0.4, 0.2), 200); },
+            playTick: function() { this.playTone(800, 'square', 0.05, 0.05); }
+        };
+
+        // --- 簡易圖標組件 ---
+        const Icon = ({ path, className, color }) => (
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={color || "currentColor"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                {path}
+            </svg>
+        );
+
+        const Icons = {
+            Trophy: (props) => <Icon {...props} path={<><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17"/><path d="M14 14.66V17"/><path d="M12 2v20"/><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/></>} />,
+            Home: (props) => <Icon {...props} path={<><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></>} />,
+            AlertTriangle: (props) => <Icon {...props} path={<><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>} />,
+            Clock: (props) => <Icon {...props} path={<><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></>} />,
+            Key: (props) => <Icon {...props} path={<><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></>} />,
+            Star: (props) => <Icon {...props} path={<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>} />,
+            Shield: (props) => <Icon {...props} path={<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>} />,
+            HelpCircle: (props) => <Icon {...props} path={<><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></>} />,
+            ArrowRight: (props) => <Icon {...props} path={<><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></>} />,
+            Activity: (props) => <Icon {...props} path={<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>} />,
+            Smartphone: (props) => <Icon {...props} path={<><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></>} />,
+            Umbrella: (props) => <Icon {...props} path={<><path d="M22 12a10.06 10.06 1 0 0-20 0Z"/><path d="M12 12v8a2 2 0 0 0 4 0"/><path d="M12 2v1"/></>} />,
+            Hammer: (props) => <Icon {...props} path={<><path d="m15 12-8.5 8.5c-.83.83-2.17.83-3 0 0 0 0 0 0 0a2.12 2.12 0 0 1 0-3L12 9"/><path d="M17.64 15 22 10.64"/><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25V7.86c0-.55-.45-1-1-1H14.14c-.85 0-1.65-.33-2.25-.93L10.64 4.63c-1.13-1.13-3.01-1.13-4.14 0L4.63 6.5c-1.13 1.13-1.13 3.01 0 4.14L15 21"/></>} />,
+            Wind: (props) => <Icon {...props} path={<><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></>} />,
+            Skull: (props) => <Icon {...props} path={<><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><path d="M8 20v2h8v-2"/><path d="m12.5 17-.5-1-.5 1h1z"/><path d="M16 20a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20"/></>} />,
+            CheckCircle: (props) => <Icon {...props} path={<><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></>} />,
+            XCircle: (props) => <Icon {...props} path={<><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></>} />,
+        };
+
+        const QUESTION_BANK = {
+        earthquake: [
+            { q: "地震發生時，最重要的三個動作是？", options: ["趴下、掩護、穩住", "快跑、尖叫、跳樓", "打卡、拍照、發文", "找錢包、找鑰匙、找手機"], a: 0 },
+            { q: "室內避難時，應該優先躲在哪裡？", options: ["冰箱旁", "堅固桌子下", "玻璃窗旁", "陽台上"], a: 1 },
+            { q: "地震包內不應該放什麼？", options: ["易腐敗的生鮮食物", "手電筒", "飲用水", "哨子"], a: 0 },
+            { q: "睡覺時發生地震怎麼辦？", options: ["立刻跳下床衝出門", "留在床上，用枕頭保護頭部", "躲進衣櫃", "去廚房關瓦斯"], a: 1 },
+            { q: "開車時遇到地震，應該？", options: ["加速衝過去", "急煞車", "減速靠邊停，避開高架橋", "停在路中間棄車逃跑"], a: 2 },
+            { q: "海嘯警報發布時，應該往哪裡跑？", options: ["地下室", "高處或內陸", "海邊看浪", "車子裡"], a: 1 },
+            { q: "地震後聞到瓦斯味怎麼辦？", options: ["開電風扇吹散", "打開窗戶，關閉瓦斯源頭", "點火測試", "打電話報警(室內)"], a: 1 },
+            { q: "哪種家具最需要固定防倒？", options: ["地毯", "高櫃子", "沙發", "床墊"], a: 1 },
+            { q: "如果受困瓦礫堆下，最好的求救方式？", options: ["大聲尖叫直到沒力", "敲擊牆壁或水管", "點火", "劇烈掙扎"], a: 1 },
+            { q: "地震震度幾級以上，國家級警報會響？", options: ["3級", "4級", "5級", "6級"], a: 1 },
+            { q: "防災避難包建議多久檢查一次？", options: ["半年", "十年", "不用檢查", "每週"], a: 0 },
+            { q: "公共場所遇到地震，結束後應該？", options: ["衝向出口", "聽從廣播與人員引導", "原地不動", "搭電梯逃生"], a: 1 },
+            { q: "電梯內遇到地震怎麼辦？", options: ["按下所有樓層按鈕，停靠即出", "向上跳", "趴在地上", "強行扒開門"], a: 0 },
+            { q: "如果旁邊沒有遮蔽物如桌子 下列哪裡相對安全？", options: ["樑柱旁", "玻璃櫃旁", "吊燈下", "廚房火爐旁"], a: 0 },
+            { q: "地震時人在室外，要注意什麼？", options: ["躲在樹下", "注意招牌、磁磚掉落", "跑進騎樓", "靠近圍牆"], a: 1 },
+        ],
+        flood: [
+            { q: "發布颱風警報後，應該做什麼？", options: ["去海邊觀浪", "去登山", "做好防颱準備，減少外出", "去百貨公司"], a: 2 },
+            { q: "淹水時，走路要避開哪裡？", options: ["積水較淺處", "人孔蓋、水溝蓋", "高地", "柏油路"], a: 1 },
+            { q: "土石流紅色警戒發布時，應該？", options: ["強制撤離", "堆沙包就好", "躲在二樓", "拍照留念"], a: 0 },
+            { q: "颱風過後，看到路邊掉落的電線，應該？", options: ["撥打1911或報警，勿靠近", "用手撿起來移開", "用棍子挑開", "開車壓過去"], a: 0 },
+            { q: "遇到溪水暴漲前兆(齊頭水)，應該？", options: ["趕快過河", "立即往高處撤離", "在原地等待", "拿手機錄影"], a: 1 },
+            { q: "豪雨特報等級最高的是？", options: ["大雨", "豪雨", "大豪雨", "超大豪雨"], a: 3 },
+            { q: "低窪地區居民，平時應準備什麼防止進水？", options: ["防水閘門或沙包", "抽水馬達", "以上皆是", "祈禱"], a: 2 },
+            { q: "車子如果不幸泡水，水位超過輪胎一半，應該？", options: ["發動引擎駛離", "不要發動引擎，請拖吊", "用力踩油門", "開冷氣除濕"], a: 1 },
+            { q: "颱風天停電時，使用蠟燭要注意？", options: ["放在易燃物旁", "遠離易燃物，注意通風", "放在床上", "放在衣櫃裡"], a: 1 },
+            { q: "避難時穿什麼鞋子最合適？", options: ["高跟鞋", "夾腳拖", "包覆性好的運動鞋", "溜冰鞋"], a: 2 },
+            { q: "聽到氣象局發布「陸上颱風警報」，表示暴風圈幾小時內接觸陸地？", options: ["12小時", "18小時", "24小時", "48小時"], a: 1 },
+            { q: "下列何者不是防颱用品？", options: ["電池", "收音機", "乾糧", "游泳圈"], a: 3 },
+            { q: "淹水後清理家園，應該配戴？", options: ["口罩、手套、雨鞋", "赤腳", "短褲短袖", "太陽眼鏡"], a: 0 },
+            { q: "關於沙包堆疊，下列何者正確？", options: ["隨便堆", "人字形或磚牆形堆疊", "堆越高越好", "只堆一層"], a: 1 },
+            { q: "若是居住在土石流潛勢溪流附近，要聽從誰的指示撤離？", options: ["鄰居", "里長或政府廣播", "直覺", "網友"], a: 1 },
+        ],
+        fire: [
+            { q: "遇到火災不得不逃生時，最佳的逃生姿勢是？", options: ["站立奔跑", "低姿勢爬行", "翻滾", "跳躍"], a: 1 },
+            { q: "身上著火時，應該？", options: ["奔跑", "停、躺、滾", "吹氣", "潑油"], a: 1 },
+            { q: "滅火器使用口訣？", options: ["拉、拉、壓", "拉、瞄、壓、掃", "跑、跳、碰", "轉、扭、泡"], a: 1 },
+            { q: "火災時不能往哪裡跑？", options: ["往下跑", "往陽台跑", "往浴室或廁所躲", "往相對安全區"], a: 2 },
+            { q: "火災逃生時發現門外充滿濃煙，應該？", options: ["關門避難並塞門縫", "拿濕毛巾衝出去", "躲進浴室", "往頂樓跑"], a: 0 },
+            { q: "發現火災第一件事是？", options: ["大叫「失火了」並報警", "先收東西", "先拍照", "先找起火點"], a: 0 },
+            { q: "住警器(火災警報器)建議安裝在哪裡？", options: ["櫥櫃裡", "臥室、客廳天花板", "地板上", "浴室內"], a: 1 },
+            { q: "電線走火的主要原因不包括？", options: ["插座插好插滿", "電線綑綁", "老舊破損", "定期檢查"], a: 3 },
+            { q: "油鍋起火怎麼辦？", options: ["潑水", "蓋上鍋蓋", "丟菜進去", "拿電風扇吹"], a: 1 },
+            { q: "逃生門平時應該？", options: ["上鎖", "堆放雜物", "保持常閉但可開啟", "敞開通風"], a: 2 },
+            { q: "火災時搭電梯逃生是？", options: ["最快的選擇", "絕對禁止的行為", "看運氣", "只有高樓層可以"], a: 1 },
+            { q: "一氧化碳中毒常發生於？", options: ["夏天吹冷氣", "通風不良使用燃氣熱水器", "開窗睡覺", "戶外烤肉"], a: 1 },
+            { q: "火災時想開門逃生，應先用手背觸摸哪裡確認溫度？", options: ["門板上方", "門把", "地板", "門縫"], a: 0 },
+            { q: "火災時為什麼不建議躲在浴室？", options: ["門多為塑膠易融化且有通風孔", "浴室有水很安全", "浴室有窗戶", "浴室磁磚耐熱"], a: 0 },
+            { q: "小火災且有滅火器時，應站在哪個位置滅火？", options: ["下風處", "上風處", "火源正上方", "隨便站"], a: 1 },
+        ]
+        };
+
+        const GAME_WIDTH = 100; // %
+        const PLAYER_SIZE = 16; // % width
+        const DROP_SPEED_BASE = 0.6; 
+        const SPAWN_RATE = 40; // Frames
+        const BASE_TIME_LIMIT = 30; // 基礎答題時間
+        const PENALTY_PER_HIT = 2; // 被砸到一次扣幾秒
+        const MIN_TIME_LIMIT = 5; // 最少給幾秒
+
+        const LEVEL_CONFIG = {
+        earthquake: {
+            name: "地震",
+            bgClass: "bg-amber-800", // 土黃色
+            atmosphere: "earthquake-shake", 
+            textColor: "text-amber-100",
+            description: "土石崩落！躲避落石，收集鑰匙！",
+            obstacles: [
+            { char: "🪨", type: "bad", score: -10, label: "落石" },
+            { char: "🧱", type: "bad", score: -10, label: "磚頭" },
+            { char: "🏺", type: "bad", score: -15, label: "花瓶" },
+            { char: "🛸", type: "bad", score: -5, label: "UFO" }, 
+            ],
+            rewards: [
+            { count: 1, item: "哨子", icon: <Icons.Activity className="w-6 h-6"/>, endDesc: "受傷被埋，吹哨求救..." },
+            { count: 2, item: "安全帽", icon: <Icons.Shield className="w-6 h-6"/>, endDesc: "戴著安全帽躲在洞裡，安全！" },
+            { count: 3, item: "防災包", icon: <Icons.Trophy className="w-6 h-6"/>, endDesc: "躲在洞裡，吃著防災包等待救援。" },
+            { count: 4, item: "挖土機", icon: <Icons.Hammer className="w-6 h-6"/>, endDesc: "開著挖土機破土而出！超帥！" },
+            { count: 5, item: "地龍珠", icon: <div className="w-6 h-6 rounded-full bg-yellow-400 opacity-80 flex items-center justify-center text-xs">⭐</div>, endDesc: "獲得地龍珠！召喚地龍！" },
+            ]
+        },
+        flood: {
+            name: "水災",
+            bgClass: "bg-slate-800", // 改深一點的藍灰色
+            atmosphere: "rain-storm", 
+            textColor: "text-blue-100",
+            description: "水淹家園！小心被風吹來的雜物！",
+            obstacles: [
+            { char: "🪴", type: "bad", score: -10, label: "花盆" },
+            { char: "🏚️", type: "bad", score: -15, label: "鐵皮" },
+            { char: "🐕", type: "bad", score: -5, label: "狗狗" },
+            { char: "💃", type: "bad", score: -5, label: "飛天女" }, 
+            ],
+            rewards: [
+            { count: 1, item: "手機", icon: <Icons.Smartphone className="w-6 h-6"/>, endDesc: "快被淹沒，打電話求救！" },
+            { count: 2, item: "雨傘", icon: <Icons.Umbrella className="w-6 h-6"/>, endDesc: "把雨傘當船漂流..." },
+            { count: 3, item: "防災包", icon: <Icons.Trophy className="w-6 h-6"/>, endDesc: "在雨傘船上吃防災糧食。" },
+            { count: 4, item: "抽水機", icon: <Icons.Wind className="w-6 h-6"/>, endDesc: "抽乾洪水，英勇救出自己！" },
+            { count: 5, item: "水龍珠", icon: <div className="w-6 h-6 rounded-full bg-blue-400 opacity-80 flex items-center justify-center text-xs">⭐</div>, endDesc: "獲得水龍珠！召喚水龍！" },
+            ]
+        },
+        fire: {
+            name: "火災與綜合",
+            bgClass: "bg-red-950", // 深紅色
+            atmosphere: "fire-smoke", 
+            textColor: "text-red-100",
+            description: "火場求生！避開濃煙與爆炸物！",
+            obstacles: [
+            { char: "💨", type: "bad", score: -10, label: "濃煙" },
+            { char: "💣", type: "bad", score: -20, label: "炸彈" },
+            { char: "🧪", type: "bad", score: -15, label: "化學瓶" },
+            { char: "🍳", type: "bad", score: -10, label: "熱油鍋" },
+            ],
+            rewards: [
+            { count: 1, item: "手機", icon: <Icons.Smartphone className="w-6 h-6"/>, endDesc: "被壓在火場，打電話求救..." },
+            { count: 2, item: "防毒面具", icon: <Icons.Skull className="w-6 h-6"/>, endDesc: "戴面具躲在濃煙中。" },
+            { count: 3, item: "滅火器", icon: <Icons.Trophy className="w-6 h-6"/>, endDesc: "奮力滅火，等待救援。" },
+            { count: 4, item: "避難房", icon: <Icons.Home className="w-6 h-6"/>, endDesc: "躲在相對安全區，揮手求救！" },
+            { count: 5, item: "火龍珠", icon: <div className="w-6 h-6 rounded-full bg-orange-500 opacity-80 flex items-center justify-center text-xs">⭐</div>, endDesc: "獲得火龍珠！召喚火龍！" },
+            ]
+        }
+        };
+
+        const MajesticDragonSVG = ({ type, action }) => {
+            const colors = {
+                earth: { body: "#B45309", belly: "#FCD34D", mane: "#78350F", eye: "#FFFF00" }, 
+                water: { body: "#1E40AF", belly: "#60A5FA", mane: "#1E3A8A", eye: "#00FFFF" }, 
+                fire:  { body: "#991B1B", belly: "#FDBA74", mane: "#450A0A", eye: "#00FF00" }, 
+            };
+            const c = colors[type] || colors.earth;
+
+            return (
+                <svg viewBox="0 0 200 200" className={`w-1/3 max-w-[150px] drop-shadow-2xl overflow-visible ${action === 'jump' ? 'animate-bounce' : ''}`}>
+                    <defs>
+                        <filter id="glow-dragon">
+                            <feGaussianBlur stdDeviation="1.5" result="coloredBlur"/>
+                            <feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                        </filter>
+                    </defs>
+                    <path d="M40,180 Q10,140 50,120 T100,100 T140,70 T150,40" fill="none" stroke={c.body} strokeWidth="24" strokeLinecap="round" />
+                    <path d="M40,180 Q10,140 50,120 T100,100 T140,70 T150,40" fill="none" stroke={c.belly} strokeWidth="10" strokeLinecap="round" strokeDasharray="4,12" className="opacity-80" />
+                    <path d="M45,120 L35,110 M90,100 L85,85 M130,70 L125,55" stroke={c.mane} strokeWidth="4" fill="none" />
+                    <path d="M40,180 L30,195 L50,190 Z" fill={c.mane} />
+                    {type === 'earth' && <path d="M90,90 L120,60 L130,90 L110,110 Z" fill={c.mane} opacity="0.8" />} 
+                    {type === 'water' && <path d="M90,90 Q110,50 140,80 Q120,120 90,90" fill="none" stroke={c.belly} strokeWidth="4" />} 
+                    {type === 'fire' && <path d="M80,80 L100,40 L110,80 L130,50 L120,90" fill="none" stroke="orange" strokeWidth="4" />} 
+                    
+                    {/* Frontal Head Group */}
+                    <g transform="translate(150, 30)">
+                        {/* Mane / Back Hair */}
+                        <path d="M-20,-10 L-30,-25 L-10,-20 L0,-35 L10,-20 L30,-25 L20,-10 Z" fill={c.mane} />
+                        <path d="M-25,10 L-40,15 L-25,25 Z" fill={c.mane} />
+                        <path d="M25,10 L40,15 L25,25 Z" fill={c.mane} />
+
+                        {/* Face Shape */}
+                        <path d="M-22,0 Q-25,20 -10,35 Q0,40 10,35 Q25,20 22,0 Q0,-10 -22,0" fill={c.body} />
+                        
+                        {/* Eyes - Glowing */}
+                        <ellipse cx="-10" cy="5" rx="5" ry="3" fill={c.eye} stroke="none" />
+                        <rect x="-11" y="3" width="2" height="4" fill="black" />
+                        
+                        <ellipse cx="10" cy="5" rx="5" ry="3" fill={c.eye} stroke="none" />
+                        <rect x="9" y="3" width="2" height="4" fill="black" />
+
+                        {/* Snout */}
+                        <path d="M-8,20 Q0,25 8,20" stroke={c.mane} strokeWidth="2" fill="none" />
+                        <circle cx="-5" cy="18" r="1.5" fill="black" opacity="0.5"/>
+                        <circle cx="5" cy="18" r="1.5" fill="black" opacity="0.5"/>
+
+                        {/* Horns */}
+                        <path d="M-15,-5 Q-25,-25 -10,-45" stroke={c.belly} strokeWidth="4" fill="none" strokeLinecap="round"/>
+                        <path d="M15,-5 Q25,-25 10,-45" stroke={c.belly} strokeWidth="4" fill="none" strokeLinecap="round"/>
+
+                        {/* Whiskers - Flowing */}
+                        <path d="M-15,25 C-30,30 -40,10 -50,40" stroke={c.belly} strokeWidth="2" fill="none" />
+                        <path d="M15,25 C30,30 40,10 50,40" stroke={c.belly} strokeWidth="2" fill="none" />
+                    </g>
+
+                    {action === 'bow' && (
+                        <g>
+                            <path d="M100,120 L120,130" stroke={c.body} strokeWidth="8" strokeLinecap="round"/>
+                            <path d="M120,130 L115,135 M120,130 L125,135" stroke={c.belly} strokeWidth="2"/>
+                        </g>
+                    )}
+                    {action === 'play' && (
+                        <g>
+                            <path d="M100,120 L80,90" stroke={c.body} strokeWidth="8" strokeLinecap="round"/>
+                            <path d="M80,90 L75,85 M80,90 L85,85" stroke={c.belly} strokeWidth="2"/>
+                        </g>
+                    )}
+                    {action === 'shake' && (
+                        <g>
+                            <path d="M100,120 L140,120" stroke={c.body} strokeWidth="8" strokeLinecap="round"/>
+                            <path d="M140,120 L145,115 M140,120 L145,125" stroke={c.belly} strokeWidth="2"/>
+                        </g>
+                    )}
+                </svg>
+            );
+        }
+
+        const App = () => {
+            const [view, setView] = useState('home'); 
+            const [dragonBalls, setDragonBalls] = useState({ earthquake: false, flood: false, fire: false });
+            const [currentLevel, setCurrentLevel] = useState(null);
+            
+            const [gameActive, setGameActive] = useState(false);
+            const [nextQuestionTime, setNextQuestionTime] = useState(BASE_TIME_LIMIT); 
+            const [modalTimeLeft, setModalTimeLeft] = useState(0); 
+            
+            const [keysCaught, setKeysCaught] = useState(0); 
+            const [questionsAnswered, setQuestionsAnswered] = useState(0); 
+            const [showQuestionModal, setShowQuestionModal] = useState(false);
+            const [showLevelIntro, setShowLevelIntro] = useState(false);
+            const [currentQuestion, setCurrentQuestion] = useState(null);
+            const [levelQuestions, setLevelQuestions] = useState([]); 
+            const [feedbackState, setFeedbackState] = useState({ shown: false, selected: null, correct: false });
+            
+            const playerPosRef = useRef(50); 
+            const dropsRef = useRef([]);
+            const requestRef = useRef();
+            const gameContainerRef = useRef(null);
+            const [tick, setTick] = useState(0);
+
+            const startLevel = (type) => {
+                soundManager.init(); // 確保 AudioContext 啟動
+                setCurrentLevel(type);
+                setNextQuestionTime(BASE_TIME_LIMIT); 
+                setKeysCaught(0);
+                setQuestionsAnswered(0);
+                const shuffled = [...QUESTION_BANK[type]].sort(() => 0.5 - Math.random());
+                setLevelQuestions(shuffled.slice(0, 5));
+                setView('game');
+                setGameActive(false); 
+                setShowLevelIntro(true); 
+                dropsRef.current = [];
+                playerPosRef.current = 50;
+            };
+
+            const startGame = () => {
+                setShowLevelIntro(false);
+                setGameActive(true);
+                soundManager.startAmbience(currentLevel); // 開始環境音
+            };
+
+            const updateGame = useCallback(() => {
+                if (!gameActive || showQuestionModal) return;
+
+                if (Math.random() * 100 < 3) { 
+                    const isKey = keysCaught < 5 && Math.random() < 0.15; 
+                    const obstacles = LEVEL_CONFIG[currentLevel].obstacles;
+                    const obs = obstacles[Math.floor(Math.random() * obstacles.length)];
+                    
+                    dropsRef.current.push({
+                        id: Date.now() + Math.random(),
+                        x: Math.random() * 90 + 5, 
+                        y: -15, 
+                        // 加快掉落速度: 1.0 (基礎) + 隨機 + 隨著進度加速
+                        speed: (Math.random() * 0.8 + 1.0) + (keysCaught * 0.3), 
+                        type: isKey ? 'key' : 'bad',
+                        content: isKey ? (keysCaught + 1) : obs.char,
+                        label: obs.label,
+                        rotation: Math.random() * 360
+                    });
+                }
+
+                dropsRef.current.forEach(drop => {
+                    drop.y += drop.speed;
+                    drop.rotation += 2; 
+                });
+
+                dropsRef.current = dropsRef.current.filter(d => d.y < 105);
+
+                const playerLeft = playerPosRef.current - (PLAYER_SIZE / 2);
+                const playerRight = playerPosRef.current + (PLAYER_SIZE / 2);
+                
+                const currentDrops = dropsRef.current;
+                
+                for (let i = 0; i < currentDrops.length; i++) {
+                    const drop = currentDrops[i];
+                    // 修正碰撞判定 (Y軸 65~85) 配合玩家位置
+                    if (!drop.collided && drop.y > 65 && drop.y < 85 && drop.x > playerLeft && drop.x < playerRight) {
+                        drop.collided = true; 
+                        
+                        if (drop.type === 'bad') {
+                            soundManager.playHit(); 
+                            setNextQuestionTime(prev => Math.max(MIN_TIME_LIMIT, prev - PENALTY_PER_HIT));
+                        } else if (drop.type === 'key') {
+                            soundManager.playCatch();
+                            setGameActive(false);
+                            setShowQuestionModal(true);
+                            setCurrentQuestion(levelQuestions[keysCaught]);
+                            setModalTimeLeft(nextQuestionTime);
+                            dropsRef.current = dropsRef.current.filter(d => d.type !== 'key');
+                            return; 
+                        }
+                    }
+                }
+
+                setTick(t => t + 1);
+                requestRef.current = requestAnimationFrame(updateGame);
+            }, [gameActive, showQuestionModal, currentLevel, keysCaught, levelQuestions, nextQuestionTime]);
+
+            useEffect(() => {
+                if (gameActive && !showQuestionModal) {
+                    requestRef.current = requestAnimationFrame(updateGame);
+                }
+                return () => cancelAnimationFrame(requestRef.current);
+            }, [gameActive, showQuestionModal, updateGame]);
+
+            useEffect(() => {
+                let timerId;
+                if (showQuestionModal && modalTimeLeft > 0 && !feedbackState.shown) {
+                    timerId = setInterval(() => {
+                        soundManager.playTick(); 
+                        setModalTimeLeft(prev => {
+                        if (prev <= 1) {
+                            handleOptionClick(-1); 
+                            return 0;
+                        }
+                        return prev - 1;
+                        });
+                    }, 1000);
+                }
+                return () => clearInterval(timerId);
+            }, [showQuestionModal, modalTimeLeft, feedbackState.shown]);
+
+
+            const handleMove = (e) => {
+                if (!gameContainerRef.current) return;
+                const rect = gameContainerRef.current.getBoundingClientRect();
+                
+                const clientX = e.clientX; 
+                
+                const x = ((clientX - rect.left) / rect.width) * 100;
+                playerPosRef.current = Math.min(Math.max(x, PLAYER_SIZE/2), 100 - PLAYER_SIZE/2);
+            };
+
+            const handleOptionClick = (optionIndex) => {
+                if (feedbackState.shown) return;
+
+                const isCorrect = optionIndex !== -1 && optionIndex === currentQuestion.a;
+                
+                if(isCorrect) soundManager.playCorrect(); 
+                else soundManager.playWrong();
+
+                setFeedbackState({ shown: true, selected: optionIndex, correct: isCorrect });
+
+                setTimeout(() => {
+                    finalizeAnswer(optionIndex, isCorrect);
+                }, 1500);
+            };
+
+            const finalizeAnswer = (optionIndex, isCorrect) => {
+                if (isCorrect) {
+                    setQuestionsAnswered(prev => prev + 1);
+                }
+                setNextQuestionTime(BASE_TIME_LIMIT);
+                
+                setKeysCaught(prev => {
+                    const newVal = prev + 1;
+                    if (newVal >= 5) {
+                        const finalScore = questionsAnswered + (isCorrect ? 1 : 0);
+                        setTimeout(() => finishLevel(finalScore), 500);
+                        return newVal;
+                    }
+                    return newVal;
+                });
+                setShowQuestionModal(false);
+                setFeedbackState({ shown: false, selected: null, correct: false });
+                setGameActive(true); 
+            };
+
+            const finishLevel = (finalScore) => {
+                setGameActive(false);
+                soundManager.stopAmbience(); 
+                cancelAnimationFrame(requestRef.current);
+                if (finalScore === 5) {
+                    setDragonBalls(prev => ({ ...prev, [currentLevel]: true }));
+                }
+                setView('result');
+                setQuestionsAnswered(finalScore); 
+            };
+
+            const dragonBallCount = Object.values(dragonBalls).filter(Boolean).length;
+
+            if (view === 'home') {
+                return (
+                    <div className="fixed inset-0 bg-slate-900 text-white font-sans overflow-y-auto overflow-x-hidden">
+                        <div className="min-h-full w-full p-4 flex flex-col items-center justify-center relative">
+                            <div className="absolute inset-0 opacity-20 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] pointer-events-none"></div>
+                            
+                            <h1 className="relative z-10 text-4xl md:text-6xl font-bold mb-8 text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 to-red-500 tracking-wider text-center drop-shadow-sm mt-10">
+                            防災大作戰：<br/>龍珠傳說
+                            </h1>
+
+                            <div className="relative z-10 flex gap-6 mb-12 bg-white/5 p-6 rounded-2xl backdrop-blur-sm border border-white/10 shrink-0">
+                            <div className={`transition-all duration-500 transform hover:scale-110 w-16 h-16 rounded-full border-4 flex items-center justify-center text-3xl shadow-[0_0_20px_rgba(255,255,0,0.4)] ${dragonBalls.earthquake ? 'bg-amber-500 border-amber-300 opacity-100' : 'bg-gray-800 border-gray-700 opacity-40 grayscale'}`}>⛰️</div>
+                            <div className={`transition-all duration-500 transform hover:scale-110 w-16 h-16 rounded-full border-4 flex items-center justify-center text-3xl shadow-[0_0_20px_rgba(0,100,255,0.4)] ${dragonBalls.flood ? 'bg-blue-500 border-blue-300 opacity-100' : 'bg-gray-800 border-gray-700 opacity-40 grayscale'}`}>💧</div>
+                            <div className={`transition-all duration-500 transform hover:scale-110 w-16 h-16 rounded-full border-4 flex items-center justify-center text-3xl shadow-[0_0_20px_rgba(255,50,0,0.4)] ${dragonBalls.fire ? 'bg-red-500 border-red-300 opacity-100' : 'bg-gray-800 border-gray-700 opacity-40 grayscale'}`}>🔥</div>
+                            </div>
+
+                            <div className="relative z-10 grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-4xl px-4 shrink-0 pb-10">
+                            <button onClick={() => startLevel('earthquake')} className="group relative overflow-hidden bg-amber-900/80 p-6 rounded-3xl border-b-8 border-amber-950 hover:translate-y-1 active:border-b-0 active:translate-y-2 transition-all hover:bg-amber-800">
+                                <div className="relative z-10 flex flex-col items-center">
+                                    <span className="text-6xl mb-4 group-hover:scale-110 transition-transform">🪨</span>
+                                    <h2 className="text-2xl font-bold text-amber-200">地震</h2>
+                                    <p className="text-amber-400/80 text-sm mt-2">土黃色大地</p>
+                                    {dragonBalls.earthquake && <div className="mt-3 text-xs bg-amber-400 text-black px-3 py-1 rounded-full font-bold shadow-lg">已通關</div>}
+                                </div>
+                            </button>
+
+                            <button onClick={() => startLevel('flood')} className="group relative overflow-hidden bg-sky-900/80 p-6 rounded-3xl border-b-8 border-sky-950 hover:translate-y-1 active:border-b-0 active:translate-y-2 transition-all hover:bg-sky-800">
+                                <div className="relative z-10 flex flex-col items-center">
+                                    <span className="text-6xl mb-4 group-hover:scale-110 transition-transform">🌧️</span>
+                                    <h2 className="text-2xl font-bold text-sky-200">水災</h2>
+                                    <p className="text-sky-400/80 text-sm mt-2">暴風雨來襲</p>
+                                    {dragonBalls.flood && <div className="mt-3 text-xs bg-sky-400 text-black px-3 py-1 rounded-full font-bold shadow-lg">已通關</div>}
+                                </div>
+                            </button>
+
+                            <button onClick={() => startLevel('fire')} className="group relative overflow-hidden bg-red-900/80 p-6 rounded-3xl border-b-8 border-red-950 hover:translate-y-1 active:border-b-0 active:translate-y-2 transition-all hover:bg-red-800">
+                                <div className="relative z-10 flex flex-col items-center">
+                                    <span className="text-6xl mb-4 group-hover:scale-110 transition-transform">🔥</span>
+                                    <h2 className="text-2xl font-bold text-red-200">火災與綜合</h2>
+                                    <p className="text-red-400/80 text-sm mt-2">濃煙火場</p>
+                                    {dragonBalls.fire && <div className="mt-3 text-xs bg-red-500 text-black px-3 py-1 rounded-full font-bold shadow-lg">已通關</div>}
+                                </div>
+                            </button>
+                            </div>
+
+                            {dragonBallCount > 0 && (
+                                <button onClick={() => setView('grand_ending')} className="relative z-10 mt-2 mb-10 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white px-10 py-4 rounded-full text-xl font-bold shadow-[0_0_20px_rgba(200,0,255,0.5)] hover:scale-105 transition-transform flex items-center gap-3 animate-pulse shrink-0">
+                                    <Icons.Star className="fill-yellow-300 text-yellow-300 w-6 h-6"/> 召喚神龍看結局 <Icons.Star className="fill-yellow-300 text-yellow-300 w-6 h-6"/>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'game') {
+                const config = LEVEL_CONFIG[currentLevel];
+                
+                const bgProgressStyle = currentLevel === 'earthquake' 
+                    ? { bottom: 0, height: `${keysCaught * 15}%`, transition: 'height 1s', backgroundImage: 'linear-gradient(to top, #573a24, transparent)' } 
+                    : currentLevel === 'flood' 
+                    ? { bottom: 0, height: `${keysCaught * 18}%`, transition: 'height 1s', backgroundColor: 'rgba(30, 64, 175, 0.4)' } 
+                    : { opacity: 0.2 + (keysCaught * 0.15), backgroundColor: 'rgba(220, 38, 38, 0.3)' }; 
+
+                return (
+                    <div 
+                        className={`fixed inset-0 overflow-hidden select-none game-mode ${config.bgClass}`}
+                        onPointerMove={handleMove}
+                        onPointerDown={handleMove} // 允許點擊時立刻移動到該處
+                        ref={gameContainerRef}
+                    >
+                        <div className={`absolute inset-0 pointer-events-none ${config.atmosphere}`}></div>
+                        <div className="absolute w-full pointer-events-none z-0" style={bgProgressStyle}></div>
+
+                        <div className="absolute top-4 left-4 right-4 flex justify-between items-center z-30 text-white">
+                            <div className={`flex items-center gap-2 px-4 py-2 rounded-full border border-white/20 backdrop-blur-md transition-colors ${nextQuestionTime < 10 ? 'bg-red-600/80 animate-pulse' : 'bg-black/60'}`}>
+                                <Icons.Clock className="text-white w-5 h-5"/>
+                                <span className="font-bold text-lg">下題: {nextQuestionTime}秒</span>
+                            </div>
+                            <div className="flex items-center gap-2 bg-black/60 px-4 py-2 rounded-full border border-white/20 backdrop-blur-md">
+                                <Icons.Key className="text-yellow-400 w-5 h-5"/>
+                                <span className="font-bold text-lg">{keysCaught} / 5</span>
+                            </div>
+                        </div>
+
+                        <div 
+                            className="absolute z-20 transition-transform duration-75"
+                            style={{ 
+                                left: `${playerPosRef.current}%`, 
+                                bottom: '18%', // Increased from bottom-6 (approx 1.5rem/6%) to 18%
+                                transform: 'translateX(-50%)',
+                                width: `${PLAYER_SIZE}%`
+                            }}
+                        >
+                            <div className="relative w-full aspect-square">
+                                <div className="absolute bottom-0 w-full h-[80%] bg-pink-300 rounded-[40%] border-4 border-black shadow-lg overflow-hidden">
+                                    <div className={`absolute bottom-0 w-full h-[50%] ${currentLevel==='flood'?'bg-yellow-400':currentLevel==='fire'?'bg-gray-700':'bg-blue-500'}`}></div>
+                                </div>
+                                <div className="absolute top-[10%] -left-[10%] w-[30%] h-[40%] bg-pink-300 rounded-full border-4 border-black transform -rotate-45 origin-bottom-right z-[-1]"></div>
+                                <div className="absolute top-[10%] -right-[10%] w-[30%] h-[40%] bg-pink-300 rounded-full border-4 border-black transform rotate-45 origin-bottom-left z-[-1]"></div>
+
+                                <div className="absolute top-[35%] left-[50%] transform -translate-x-1/2 w-full h-full flex justify-center">
+                                    <div className="w-[15%] h-[15%] bg-black rounded-full absolute left-[25%] animate-pulse"></div>
+                                    <div className="w-[15%] h-[15%] bg-black rounded-full absolute right-[25%] animate-pulse"></div>
+                                    <div className="w-[15%] h-[8%] bg-red-400/50 rounded-full absolute left-[15%] top-[18%]"></div>
+                                    <div className="w-[15%] h-[8%] bg-red-400/50 rounded-full absolute right-[15%] top-[18%]"></div>
+                                    <div className="w-[10%] h-[5%] bg-black rounded-full absolute top-[15%]"></div>
+                                </div>
+                                
+                                {keysCaught >= 2 && currentLevel === 'earthquake' && (
+                                    <div className="absolute -top-[10%] left-[50%] -translate-x-1/2 w-[110%] h-[50%] bg-yellow-400 rounded-t-full border-4 border-black z-10 flex items-center justify-center">
+                                        <div className="w-[60%] h-[10%] bg-white/50 rounded-full"></div>
+                                    </div>
+                                )}
+                                {keysCaught >= 2 && currentLevel === 'flood' && (
+                                    <div className="absolute -top-[30%] left-[50%] -translate-x-1/2 text-5xl">☔</div>
+                                )}
+                                {keysCaught >= 2 && currentLevel === 'fire' && (
+                                    <div className="absolute top-[30%] left-[50%] -translate-x-1/2 text-4xl opacity-80">😷</div>
+                                )}
+                            </div>
+                        </div>
+
+                        {dropsRef.current.map(drop => (
+                            <div 
+                                key={drop.id}
+                                className="absolute flex flex-col items-center justify-center z-10"
+                                style={{
+                                    left: `${drop.x}%`,
+                                    top: `${drop.y}%`,
+                                    transform: `translateX(-50%) rotate(${drop.rotation}deg)`
+                                }}
+                            >
+                                {drop.type === 'key' ? (
+                                    <div className="relative">
+                                        <div className="text-6xl drop-shadow-[0_0_15px_rgba(255,255,0,1)] animate-pulse">🗝️</div>
+                                        <span className="absolute -top-2 -right-2 bg-red-600 text-white text-base font-bold w-8 h-8 flex items-center justify-center rounded-full border-2 border-white">{drop.content}</span>
+                                    </div>
+                                ) : (
+                                    <div className="text-4xl md:text-6xl drop-shadow-md filter brightness-110">{drop.content}</div>
+                                )}
+                            </div>
+                        ))}
+
+                        {/* 關卡說明 Modal */}
+                        {showLevelIntro && (
+                            <div className="absolute inset-0 z-50 bg-black/90 flex items-center justify-center p-4 backdrop-blur-md">
+                                <div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl animate-in fade-in zoom-in duration-300 text-center border-4 border-yellow-400">
+                                    <h2 className="text-3xl font-bold text-gray-800 mb-6">{config.name}</h2>
+                                    <div className="bg-blue-50 p-6 rounded-xl mb-8 border border-blue-100">
+                                        <p className="text-xl font-bold text-blue-900 leading-relaxed">
+                                            請避開障礙物，取得鑰匙<br/>
+                                            <span className="text-red-500 text-base font-normal mt-2 block">
+                                                (若被障礙物打到則減少答題秒數)
+                                            </span>
+                                        </p>
+                                    </div>
+                                    <button 
+                                        onClick={startGame}
+                                        className="w-full bg-gradient-to-r from-yellow-400 to-orange-500 text-white text-xl font-bold py-4 rounded-xl hover:scale-105 transition-all shadow-lg"
+                                    >
+                                        開始挑戰！
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {showQuestionModal && currentQuestion && (
+                            <div className="absolute inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+                                <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl animate-in fade-in zoom-in duration-300 border-4 border-blue-500 relative overflow-hidden">
+                                    <div className={`absolute top-0 left-0 h-2 bg-blue-500 transition-all duration-1000 ease-linear`} style={{ width: `${(modalTimeLeft / BASE_TIME_LIMIT) * 100}%` }}></div>
+                                    <div className="absolute top-4 right-4 text-2xl font-bold text-blue-600 flex items-center gap-1">
+                                        <Icons.Clock className="w-6 h-6"/> {modalTimeLeft}s
+                                    </div>
+
+                                    <div className="flex justify-between items-center mb-4 mt-2">
+                                        <span className="bg-blue-600 text-white text-sm font-bold px-4 py-1 rounded-full shadow-md">第 {keysCaught + 1} 關挑戰</span>
+                                    </div>
+                                    <h3 className="text-xl font-bold text-gray-800 mb-6 leading-relaxed border-b pb-4 border-gray-100">{currentQuestion.q}</h3>
+                                    
+                                    {/* 反饋訊息 */}
+                                    {feedbackState.shown && (
+                                        <div className={`mb-4 text-center font-bold text-lg animate-[pop-in_0.3s_ease-out] ${feedbackState.correct ? 'text-green-600' : 'text-red-600'}`}>
+                                            {feedbackState.selected === -1 
+                                                ? "⌛ 時間到！" 
+                                                : feedbackState.correct 
+                                                    ? "⭕ 答對了！" 
+                                                    : "❌ 答錯了..."}
+                                        </div>
+                                    )}
+
+                                    <div className="space-y-3">
+                                        {currentQuestion.options.map((opt, idx) => {
+                                            // 決定按鈕樣式
+                                            let btnClass = "border-gray-100 hover:border-blue-500 hover:bg-blue-50 active:bg-blue-100 text-gray-700";
+                                            let iconClass = "bg-gray-200 text-gray-500 group-hover:bg-blue-500 group-hover:text-white";
+                                            
+                                            if (feedbackState.shown) {
+                                                if (idx === currentQuestion.a) {
+                                                    // 正確答案 (綠色)
+                                                    btnClass = "border-green-500 bg-green-100 text-green-800";
+                                                    iconClass = "bg-green-500 text-white";
+                                                } else if (idx === feedbackState.selected) {
+                                                    // 選錯的答案 (紅色)
+                                                    btnClass = "border-red-500 bg-red-100 text-red-800";
+                                                    iconClass = "bg-red-500 text-white";
+                                                } else {
+                                                    // 其他選項 (變淡)
+                                                    btnClass = "border-gray-100 text-gray-400 opacity-50";
+                                                }
+                                            }
+
+                                            return (
+                                                <button 
+                                                    key={idx}
+                                                    onClick={() => handleOptionClick(idx)}
+                                                    disabled={feedbackState.shown}
+                                                    className={`w-full text-left p-4 rounded-xl border-2 transition-all font-bold flex items-center gap-3 ${btnClass}`}
+                                                >
+                                                    <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-colors ${iconClass}`}>
+                                                        {feedbackState.shown && idx === currentQuestion.a ? <Icons.CheckCircle className="w-4 h-4"/> : 
+                                                         feedbackState.shown && idx === feedbackState.selected ? <Icons.XCircle className="w-4 h-4"/> : 
+                                                         idx+1}
+                                                    </div>
+                                                    {opt}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                );
+            }
+
+            if (view === 'result') {
+                const config = LEVEL_CONFIG[currentLevel];
+                const reward = config.rewards[questionsAnswered - 1] || { item: "無", icon: <Icons.AlertTriangle/>, endDesc: "運氣不好，下次加油！" };
+                const isZero = questionsAnswered === 0;
+
+                return (
+                    <div className={`min-h-screen ${config.bgClass} flex flex-col items-center justify-center p-6 text-white text-center overflow-y-auto`}>
+                        <div className="bg-black/40 backdrop-blur-md p-8 rounded-3xl max-w-lg w-full border border-white/10 shadow-2xl my-auto">
+                            <h2 className="text-3xl font-bold mb-2">{config.name} 結算</h2>
+                            <div className="flex justify-center gap-2 mb-6 text-yellow-400">
+                                {[...Array(5)].map((_, i) => (
+                                    <Icons.Star key={i} className={`w-8 h-8 ${i < questionsAnswered ? 'fill-current' : 'text-gray-600'}`} />
+                                ))}
+                            </div>
+
+                            <div className="my-8 relative h-48 bg-white/10 rounded-xl flex items-center justify-center overflow-hidden border-2 border-white/20">
+                                <div className="text-center">
+                                    <div className="text-6xl mb-4 animate-bounce filter drop-shadow-lg flex justify-center">{isZero ? '🩹' : reward.icon}</div>
+                                    <p className="text-lg px-4 font-bold text-shadow">{isZero ? "你受傷慘重..." : reward.endDesc}</p>
+                                </div>
+                            </div>
+
+                            <div className="bg-white/10 rounded-lg p-4 mb-8">
+                                <p className="text-sm text-gray-300 mb-1">獲得道具</p>
+                                <p className="text-2xl font-bold text-yellow-300">{isZero ? "無" : reward.item}</p>
+                            </div>
+
+                            <button 
+                                onClick={() => setView('home')}
+                                className="w-full bg-white text-gray-900 font-bold py-4 rounded-xl hover:bg-gray-100 transition-colors flex items-center justify-center gap-2 shadow-lg hover:translate-y-[-2px]"
+                            >
+                                返回大廳 <Icons.ArrowRight size={20}/>
+                            </button>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'grand_ending') {
+                let endingType = 1;
+                if (dragonBallCount === 3) endingType = 3;
+                else if (dragonBallCount === 2) endingType = 2;
+
+                const action = endingType === 3 ? 'bow' : endingType === 2 ? 'play' : 'shake';
+                const title = endingType === 3 ? "傳說中的龍之主" : endingType === 2 ? "龍族之友" : "龍的勁敵";
+                
+                return (
+                    <div className="fixed inset-0 bg-slate-950 text-white font-sans overflow-y-auto overflow-x-hidden">
+                        <div className="min-h-full w-full p-4 flex flex-col items-center justify-center relative">
+                            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-indigo-900/50 via-slate-950 to-slate-950 pointer-events-none"></div>
+                            
+                            <div className="relative z-10 max-w-4xl w-full text-center mt-10 mb-10">
+                                <h1 className="text-5xl md:text-7xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 via-pink-500 to-purple-500 mb-12 drop-shadow-lg">
+                                    {title}
+                                </h1>
+
+                                {/* 強制 flex-row 並排，設定 1/3 寬度 */}
+                                <div className="flex flex-row justify-center items-end gap-1 mb-8 h-28 md:h-64 w-full px-2">
+                                    {endingType === 3 ? (
+                                        <>
+                                            <div className="w-1/3 flex justify-center transform translate-y-2 hover:-translate-y-2 transition-transform duration-1000"><MajesticDragonSVG type="earth" action={action} /></div>
+                                            <div className="w-1/3 flex justify-center transform -translate-y-4 scale-110 z-10 hover:-translate-y-8 transition-transform duration-1000"><MajesticDragonSVG type="water" action={action} /></div>
+                                            <div className="w-1/3 flex justify-center transform translate-y-2 hover:-translate-y-2 transition-transform duration-1000"><MajesticDragonSVG type="fire" action={action} /></div>
+                                        </>
+                                    ) : (
+                                        <>
+                                            {dragonBalls.earthquake && <div className="w-1/3 flex justify-center animate-in fade-in zoom-in duration-1000"><MajesticDragonSVG type="earth" action={action} /></div>}
+                                            {dragonBalls.flood && <div className="w-1/3 flex justify-center animate-in fade-in zoom-in duration-1000 delay-200"><MajesticDragonSVG type="water" action={action} /></div>}
+                                            {dragonBalls.fire && <div className="w-1/3 flex justify-center animate-in fade-in zoom-in duration-1000 delay-400"><MajesticDragonSVG type="fire" action={action} /></div>}
+                                        </>
+                                    )}
+                                </div>
+                                
+                                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-8 mb-8 shadow-2xl mx-4 relative z-20">
+                                    {endingType === 3 && (
+                                        <p className="text-xl md:text-2xl text-yellow-100 leading-relaxed font-bold">
+                                            你集齊了三顆龍珠！<br/>三條神龍向你鞠躬致敬。<br/>你是防災知識的真正霸主，這片大地將因你而安全！
+                                        </p>
+                                    )}
+                                    {endingType === 2 && (
+                                        <p className="text-xl md:text-2xl text-blue-100 leading-relaxed font-bold">
+                                            你獲得了兩顆龍珠！<br/>你與神龍們開心地玩在一起。<br/>雖然還有些知識要補足，但你們是最好的朋友！
+                                        </p>
+                                    )}
+                                    {endingType === 1 && (
+                                        <p className="text-xl md:text-2xl text-red-100 leading-relaxed font-bold">
+                                            你獲得了一顆龍珠！<br/>神龍伸出手與你握手，視你為可敬的對手。<br/>繼續努力，挑戰其他領域，集齊所有龍珠吧！
+                                        </p>
+                                    )}
+                                </div>
+
+                                <button 
+                                    onClick={() => setView('home')}
+                                    className="px-10 py-4 rounded-full bg-white text-slate-900 text-xl font-bold hover:bg-gray-200 transition-all shadow-lg hover:shadow-white/20 mb-10 relative z-20"
+                                >
+                                    回到首頁，再次挑戰
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            return null;
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
